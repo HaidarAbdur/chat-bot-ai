@@ -31,3 +31,7 @@ htmlcov/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Local vector database & source documents
+db/
+data/

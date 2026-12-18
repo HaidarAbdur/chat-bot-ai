@@ -1,4 +1,4 @@
-from pydantic import functional_serializers
+from src.retriever import Retriever
 import os
 # pyrefly: ignore [missing-import]
 from fastapi import FastAPI
@@ -16,14 +16,10 @@ app = FastAPI(title="Chatbot AI", version="1.0.0")
 memory = ConversationMemory()
 bot = None
 
-
-def get_bot():
-    global bot
-    if bot is None:
-        validate_config()
-        bot = Chatbot()
-    return bot
-
+class SourceItem(BaseModel):
+    source: str
+    score: float
+    content: str
 
 class ChatRequest(BaseModel):
     message: str
@@ -31,6 +27,7 @@ class ChatRequest(BaseModel):
 
 class ChatResponse(BaseModel):
     reply: str
+    sources: list[SourceItem] = []
 
 
 class StatusResponse(BaseModel):
@@ -51,10 +48,27 @@ async def chat(request: ChatRequest):
         return ChatResponse(reply=f"Error Konfigurasi: {e}")
 
     memory.add_message("user", user_message)
-    response = current_bot.send_message(memory.get_history())
-    memory.add_message("assistant", response)
 
-    return ChatResponse(reply=response)
+    try:
+        result = current_bot.send_message(memory.get_history())
+    except Exception as e:
+        memory.remove_last_message()
+        return ChatResponse(reply=f"Error: {e}")
+
+    memory.add_message("assistant", result.reply)
+
+    return ChatResponse(
+        reply=result.reply,
+        sources=result.sources,
+    )
+
+def get_bot():
+    global bot
+    if bot is None:
+        validate_config()
+        retriever = Retriever()
+        bot = Chatbot(retriever=retriever)
+    return bot
 
 
 @app.post("/api/reset", response_model=StatusResponse)

@@ -1,38 +1,52 @@
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_community.vectorstores import Chroma
 from dotenv import load_dotenv
+from src.config import (
+    API_KEY,
+    CHROMA_DIR,
+    EMBEDDING_MODEL,RETRIEVAL_K,
+)
 
 load_dotenv()
 
-persistence_directory = ("./db/chroma/db")
+class Retriever:
+    def __init__(self, persist_directory=CHROMA_DIR, embedding_model=EMBEDDING_MODEL):
+        self.embedding = GoogleGenerativeAIEmbeddings(
+            model=embedding_model,
+            google_api_key=API_KEY,
+        )
+        self.db = Chroma(
+            persist_directory=persist_directory,
+            embedding_function=self.embedding,
+            collection_metadata={"hnsw:space": "cosine"},
+        )
+#  mengubah pertanyaan user menjadi vector dan mencari kesamaan di database
+    def retrieve(self, query: str, k: int = RETRIEVAL_K) -> list[dict]:
+        results = self.db.similarity_search_with_score(query, k=k)
 
-embed_model = GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001")
+        chunks = []
+        for doc, score in results:
+            chunks.append(
+                {
+                    "content": doc.page_content,
+                    "source": doc.metadata.get("source", "unknown"),
+                    "score": float(score),
+                    "page": doc.metadata.get("page"),
+                }
+            )
+        return chunks
 
-db = Chroma(
-    persist_directory=persistence_directory,
-    embedding_function=embed_model,
-    collection_metadata={"hnsw:space": "cosine"}
-)
+    @staticmethod
+    def format_context(chunks: list[dict]) -> str:
+        if not chunks:
+            return "Tidak ada konteks dokumen yang relevan."
 
-query = ('Tolong tuliskan format rumus VLOOKUP untuk mencari data nilai siswa berdasarkan panduan Excel di dalam buku ini!')
-
-retriever = db.as_retriever(search_kwargs={"k": 3})
-
-relevance_docs = retriever.invoke(query)
-
-print(f'User query: {query}')
-for i, doc in enumerate(relevance_docs, 1):
-    print(f'Documents {i}:\n({doc.page_content}\n)')
-
-# retriever = db.as_retriever(
-#     search_type="similarity_score_threshold",
-#     search_kwargs={
-#         "k":5,
-#         "score_threshold":0.3
-
-#     }
-# ) menembalikan chunks dengan cosine similarity 0.3
-
+        lines = []
+        for i, chunk in enumerate(chunks, start=1):
+            lines.append(
+                f"[{i}] Sumber: {chunk['source']} (hal. {chunk.get('page','?')})\n{chunk['content']}"
+            )
+        return "\n\n".join(lines)
 # Apa itu LAN?
 # Apa itu topologi jaringan? Jelaskan dan sebutkan jenis nya.
 # Bagaimana konsep dasar DNS itu bekerja?

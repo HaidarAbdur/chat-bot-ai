@@ -11,3 +11,6 @@ class ConversationMemory:
     def clear(self):
         self._messages = []
 
+    def remove_last_message(self):
+        if self._messages:
+            self._messages.pop()

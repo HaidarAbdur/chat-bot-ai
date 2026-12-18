@@ -132,7 +132,62 @@
         }
     }
 
-    function addMessage(role, content) {
+    function buildSourcesSection(sources) {
+        if (!Array.isArray(sources) || sources.length === 0) return null;
+
+        const container = document.createElement('div');
+        container.className = 'message-sources';
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'sources-toggle';
+        toggleBtn.setAttribute('aria-expanded', 'false');
+        toggleBtn.textContent = `Sumber (${sources.length})`;
+
+        const list = document.createElement('div');
+        list.className = 'sources-list';
+        list.hidden = true;
+
+        sources.forEach((item, idx) => {
+            const sourceEl = document.createElement('div');
+            sourceEl.className = 'source-item';
+
+            const header = document.createElement('div');
+            header.className = 'source-header';
+
+            const name = document.createElement('span');
+            name.className = 'source-name';
+            name.textContent = `[${idx + 1}] ${item.source || 'Dokumen'}`;
+
+            const score = document.createElement('span');
+            score.className = 'source-score';
+            const scoreVal = typeof item.score === 'number' ? item.score.toFixed(4) : '-';
+            score.textContent = `distance: ${scoreVal}`;
+
+            header.appendChild(name);
+            header.appendChild(score);
+
+            const preview = document.createElement('p');
+            preview.className = 'source-preview';
+            preview.textContent = item.content || '';
+
+            sourceEl.appendChild(header);
+            sourceEl.appendChild(preview);
+            list.appendChild(sourceEl);
+        });
+
+        toggleBtn.addEventListener('click', () => {
+            const expanded = toggleBtn.getAttribute('aria-expanded') === 'true';
+            toggleBtn.setAttribute('aria-expanded', String(!expanded));
+            list.hidden = expanded;
+        });
+
+        container.appendChild(toggleBtn);
+        container.appendChild(list);
+        return container;
+    }
+
+    function addMessage(role, content, sources = []) {
         messageCount++;
         const isUser = role === 'user';
 
@@ -161,6 +216,14 @@
         time.textContent = getTimeString();
 
         contentDiv.appendChild(bubble);
+
+        if (!isUser) {
+            const sourcesSection = buildSourcesSection(sources);
+            if (sourcesSection) {
+                contentDiv.appendChild(sourcesSection);
+            }
+        }
+
         contentDiv.appendChild(time);
         row.appendChild(avatar);
         row.appendChild(contentDiv);
@@ -242,7 +305,7 @@
 
             const data = await res.json();
             removeTypingIndicator();
-            addMessage('bot', data.reply);
+            addMessage('bot', data.reply, data.sources || []);
 
         } catch (err) {
             removeTypingIndicator();

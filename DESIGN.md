@@ -1,21 +1,23 @@
-# DESIGN — Chatbot AI (Python)
+# DESIGN — Chatbot AI RAG (Python)
 
 ## 1. Ringkasan Arsitektur
-Chatbot ini adalah aplikasi CLI Python yang:
-1. Menerima input teks dari user di terminal.
-2. Mengirim input tersebut (+ riwayat chat) ke API model AI (Anthropic Claude).
-3. Menerima respons dan menampilkannya ke user.
-4. Menyimpan riwayat percakapan di memori (list) agar konteks tetap nyambung.
+Aplikasi ini adalah chatbot berbasis **Retrieval-Augmented Generation (RAG)** dengan dua antarmuka (**FastAPI Web UI** dan **CLI**):
+1. Dokumen PDF di-ekstrak, dibersihkan, dipecah menjadi chunk, lalu di-embed ke **ChromaDB** melalui `ingest.py`.
+2. Saat user mengirim pertanyaan, `Retriever` mencari top-`k` chunk paling relevan dari ChromaDB menggunakan cosine distance.
+3. `Chatbot` menyisipkan konteks dokumen hasil retrieval ke pesan user terakhir, mengirim riwayat percakapan ke **Google Gemini API**, dan melakukan retry/fallback jika terjadi error sementara.
+4. `ConversationMemory` menyimpan riwayat percakapan dalam sesi berjalan, dan melakukan rollback pesan terakhir jika panggilan model gagal.
 
 ```
-User (terminal)
-      │  input teks
-      ▼
- main.py  ──────────────►  chatbot.py  ──────────► Anthropic API
-      ▲                         │                        │
-      │                         ▼                        │
-      └──────── output teks ◄── memory.py  ◄──────────────┘
-                              (riwayat chat)
+[Dokumen PDF (data/)]
+        │  ingest.py (PyMuPDF + RecursiveCharacterTextSplitter)
+        ▼
+[ChromaDB (db/chroma/db)]
+        ▲  retrieve(query, k)
+        │
+User ──► app.py / main.py ──► chatbot.py ──► Google Gemini API
+              │                    │
+              ▼                    ▼
+          memory.py         ChatResult(reply, sources)
 ```
 
 ## 2. Struktur Folder
@@ -28,82 +30,58 @@ chatbot-ai/
 ├── requirements.txt
 ├── .env.example
 ├── .gitignore
+├── ingest.py              # pipeline offline: load PDF, chunking, embedding ke ChromaDB
 ├── src/
-│   ├── __init__.py
-│   ├── main.py         # entry point, loop percakapan CLI
-│   ├── chatbot.py       # logic komunikasi ke API model AI
-│   ├── config.py        # load API key & konfigurasi dari .env
-│   └── memory.py        # kelola riwayat percakapan (session/file)
-└── tests/
-    └── test_chatbot.py  # unit test dasar
+│   ├── config.py          # load & validasi env variable
+│   ├── memory.py          # kelola riwayat percakapan (in-memory per sesi)
+│   ├── retriever.py       # wrapper ChromaDB + GoogleGenerativeAIEmbeddings
+│   ├── chatbot.py         # augmentasi prompt RAG, Gemini client, retry & fallback
+│   ├── app.py             # FastAPI endpoints & static file serving
+│   └── main.py            # loop percakapan CLI
+├── static/                # HTML, CSS, JS untuk web UI
+└── test/
+    └── test_chatbot.py    # unit test terisolasi (mock retriever/model & TestClient)
 ```
 
 ## 3. Komponen & Tanggung Jawab
 
-### `config.py`
-- Membaca `.env` (pakai `python-dotenv`).
-- Menyediakan konstanta seperti `API_KEY`, `MODEL_NAME`, `SYSTEM_PROMPT`.
-- Validasi: kalau API key kosong, langsung beri pesan error yang jelas.
+### `ingest.py`
+- Membersihkan header/footer PDF (crop 10% atas & bawah per halaman via PyMuPDF).
+- Memecah teks menjadi chunk (`chunk_size=1000`, `chunk_overlap=150`) dengan `RecursiveCharacterTextSplitter`.
+- Membuat embedding (`models/gemini-embedding-001`) secara bertahap (batch 50) dan menyimpannya ke `db/chroma/db` dengan metric `cosine`.
 
-### `memory.py`
-- Kelas `ConversationMemory` yang menyimpan list pesan (`{"role": "user"/"assistant", "content": "..."}`).
-- Method: `add_message()`, `get_history()`, `clear()`, dan opsional `save_to_file()` / `load_from_file()`.
-- Bisa membatasi jumlah pesan lama yang disimpan (supaya token tidak membengkak).
+### `src/config.py`
+- Membaca `.env` menggunakan `python-dotenv`.
+- Menyediakan konfigurasi `API_KEY`, `MODEL_NAME`, `FALLBACK_MODELS`, `CHROMA_DIR`, `EMBEDDING_MODEL`, `RETRIEVAL_K`, `MAX_RETRIES`, `RETRY_BASE_DELAY`, dan `SYSTEM_PROMPT`.
+- `validate_config()` memastikan `API_KEY` tersedia sebelum chatbot berjalan.
 
-### `chatbot.py`
-- Kelas `Chatbot` yang membungkus panggilan ke Anthropic API.
-- Method utama: `send_message(user_input: str) -> str`.
-- Bertanggung jawab menyusun `messages` (riwayat + pesan baru) dan memanggil API.
-- Menangani error (timeout, rate limit, API key invalid) dengan try/except yang informatif.
+### `src/memory.py`
+- Kelas `ConversationMemory` menyimpan list pesan `{"role": "user"|"assistant", "content": "..."}`.
+- Method: `add_message()`, `get_history()`, `clear()`, dan `remove_last_message()` untuk rollback saat request gagal.
 
-### `main.py`
-- Loop utama: baca input user → panggil `chatbot.send_message()` → cetak balasan.
-- Menangani perintah khusus, misalnya `/exit` untuk keluar, `/reset` untuk menghapus memori.
+### `src/retriever.py`
+- Kelas `Retriever` menghubungkan `Chroma` dengan `GoogleGenerativeAIEmbeddings`.
+- `retrieve(query, k)` mengembalikan list dict berisi `content`, `source`, `score`, dan `page`.
+- `format_context(chunks)` memformat chunk menjadi blok teks terstruktur untuk prompt LLM.
+
+### `src/chatbot.py`
+- Kelas `Chatbot` membungkus `google.genai.Client`.
+- `_augment_last_user_message(history)` mengambil konteks dari `Retriever` berdasarkan pesan user terakhir dan menggabungkannya ke prompt.
+- `send_message(history)` mengembalikan `ChatResult(reply, sources)` dengan mekanisme retry (`429, 500, 502, 503, 504`), exponential backoff, dan fallback antar model.
+
+### `src/app.py` & `src/main.py`
+- `src/app.py`: menyediakan `POST /api/chat`, `POST /api/reset`, `GET /api/history`, dan `GET /` untuk menyajikan `static/index.html`.
+- `src/main.py`: menyediakan loop CLI interaktif dengan perintah `/reset` dan `/exit`, serta menampilkan sumber dokumen di terminal.
 
 ## 4. Pilihan Teknologi
 - **Bahasa**: Python 3.10+
-- **Model AI**: Anthropic Claude via `anthropic` SDK resmi (model `claude-sonnet-5` sebagai default — cepat & murah untuk chatbot personal).
-- **Env management**: `python-dotenv` untuk baca `.env`.
-- **Testing**: `pytest` (opsional tapi disarankan).
+- **LLM & Embedding**: Google Gemini (`google-genai`, `langchain-google-genai`)
+- **Vector Database**: ChromaDB (`chromadb`, `langchain-community`)
+- **PDF Parsing & Splitting**: PyMuPDF (`fitz`), `langchain-text-splitters`
+- **Web Backend**: FastAPI + Uvicorn
+- **Testing**: `pytest` + `fastapi.testclient.TestClient` + `unittest.mock`
 
-## 5. Alur Data Contoh (Sequence)
-1. User mengetik: `"Halo, siapa namamu?"`
-2. `main.py` memanggil `memory.add_message("user", "Halo, siapa namamu?")`.
-3. `chatbot.send_message()` mengambil seluruh riwayat dari `memory.get_history()`.
-4. Riwayat + system prompt dikirim ke Anthropic API.
-5. Respons diterima → disimpan lagi ke memory sebagai pesan `"assistant"`.
-6. Respons ditampilkan ke user di terminal.
-
-## 6. Contoh Kode Inti (`chatbot.py`)
-
-```python
-import anthropic
-from src.config import API_KEY, MODEL_NAME, SYSTEM_PROMPT
-
-class Chatbot:
-    def __init__(self):
-        self.client = anthropic.Anthropic(api_key=API_KEY)
-
-    def send_message(self, history: list) -> str:
-        response = self.client.messages.create(
-            model=MODEL_NAME,
-            max_tokens=1024,
-            system=SYSTEM_PROMPT,
-            messages=history,
-        )
-        return response.content[0].text
-```
-
-## 7. Penanganan Error
-- **API key kosong/salah** → tampilkan pesan jelas + hentikan program dengan rapi (jangan traceback mentah).
-- **Koneksi gagal/timeout** → tangkap exception, beri pesan "Gagal terhubung, coba lagi", jangan crash.
-- **Rate limit** → beri jeda/retry sederhana (opsional untuk MVP).
-
-## 8. Keamanan
-- API key **tidak boleh** ditulis langsung di kode; selalu lewat `.env` (dan `.env` masuk `.gitignore`).
-- Jangan log isi percakapan sensitif ke file tanpa sepengetahuan user.
-
-## 9. Kemungkinan Pengembangan Lanjutan
-- Ganti antarmuka CLI menjadi web app (Streamlit/Flask) tanpa mengubah `chatbot.py`/`memory.py` (karena sudah dipisah dari UI).
-- Tambah tool calling (function calling) untuk kemampuan seperti kalkulator atau pencarian data.
-- Tambah dukungan multi-provider (OpenAI, model lokal via Ollama) dengan membuat interface abstrak di `chatbot.py`.
+## 5. Penanganan Error & Keamanan
+- **API Key**: disimpan di `.env` dan di-ignore oleh `.gitignore` bersama folder `db/` dan `data/`.
+- **Error Handling**: kegagalan pemanggilan model di-rollback dari `ConversationMemory` agar history tidak rusak.
+- **Test Isolasi**: unit test menggunakan `MagicMock` dan `monkeypatch` sehingga tidak memanggil API eksternal.

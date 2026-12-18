@@ -1,5 +1,5 @@
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
-from langchain_text_splitters import CharacterTextSplitter
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.documents import Document
 import fitz
 import re
@@ -11,45 +11,30 @@ load_dotenv()
 
 def clean_pdf(file_path):
     doc = fitz.open(file_path)
-    teks_bersih = ""
-
-    for page in doc:
+    pages = []
+    for page_num, page in enumerate(doc, start=1):
         rect = page.rect
         clip_area = fitz.Rect(rect.x0, rect.y0 + (rect.height * 0.1), 
                               rect.x1, rect.y1 - (rect.height * 0.1))
         teks = page.get_text("text", clip=clip_area)
-        teks = re.sub(r'(?<!\n)\n(?!\n)', ' ', teks)
-        teks_bersih += teks + "\n\n"
+        teks = re.sub(r'(?<!\n)\n(?!\n)', ' ', teks).strip()
+        if teks :
+            pages.append(Document(page_content=teks, metadata={"source": file_path, "page": page_num}))
 
-    return teks_bersih
+    return pages
 
-teks_dokumen_1 = clean_pdf("data/Dasar-Teknik-Jaringan-Komputer-dan-Telekomunikasi-BS-KLS-X.pdf")
-teks_dokumen_2 = clean_pdf("data/Informatika-Kelas-X-SMK.pdf")
-teks_dokumen_3 = clean_pdf("data/Modul Praktikum Jaringan Komputer.pdf")
-
-
-def load_cleaned_documents():
-    documents = [
-        Document(page_content=teks_dokumen_1, metadata={"source": "data/Dasar-Teknik-Jaringan-Komputer-dan-Telekomunikasi-BS-KLS-X.pdf"}),
-        Document(page_content=teks_dokumen_2, metadata={"source": "data/Informatika-Kelas-X-SMK.pdf"}),
-        Document(page_content=teks_dokumen_3, metadata={"source": "data/Modul Praktikum Jaringan Komputer.pdf"})
-    ]
+def load_cleaned_documents(paths: list[str]):
+    documents = []
     
-    for i, doc in enumerate(documents):
-        print(f'\nDocument {i+1}:')
-        print(f'Source: {doc.metadata["source"]}')
-        print(f'Content Length: {len(doc.page_content)} characters')
-        print(f'Content Priview: {doc.page_content[:100]}...')    
-        print(f'Metadata: {doc.metadata}')
+    for path in paths:
+        documents.extend(clean_pdf(path))
 
     return documents
 
-documents = load_cleaned_documents()
-
-def chungking(documents, chunk_size=1000, chunk_overlap=150):
+def chunking(documents, chunk_size=1000, chunk_overlap=150):
     print("Splitting documents into chunk")
 
-    text_splitter = CharacterTextSplitter(
+    text_splitter = RecursiveCharacterTextSplitter(
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap
     )
@@ -100,15 +85,19 @@ def create_db_vector(chunks, persist_directory="db/chroma/db"):
     return vectorstore
 
 def main():
+    paths = [
+         "data/Dasar-Teknik-Jaringan-Komputer-dan-Telekomunikasi-BS-KLS-X.pdf",
+         "data/Informatika-Kelas-X-SMK.pdf",
+         "data/Modul Praktikum Jaringan Komputer.pdf",
+    ]
     # baca dokumen
-    document = load_cleaned_documents()
+    document = load_cleaned_documents(paths)
 
     # chunking
-    chunks = chungking(document)
+    chunks = chunking(document)
 
     # vector db
     vectorstore = create_db_vector(chunks)
-
 
 if __name__ == "__main__":
     main()
